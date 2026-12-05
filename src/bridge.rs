@@ -10,7 +10,7 @@ fn fmt_date(ts: i64) -> String {
     Local
         .timestamp_opt(ts, 0)
         .single()
-        .map(|d| d.format("%d/%m/%Y %H:%M").to_string())
+        .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_default()
 }
 

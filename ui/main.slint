@@ -179,6 +179,7 @@ component SettingsPage inherits Rectangle {
     in property <int> size-px;
     in property <string> notes-dir;
     in property <string> message;
+    in property <string> app-version;
     // Two-way bound so Rust can revert the switch if the OS call fails.
     in-out property <bool> autostart;
     callback set-font-size(int);
@@ -270,7 +271,7 @@ component SettingsPage inherits Rectangle {
             alignment: start;
 
             Switch {
-                text: "Launch Notes when the computer starts";
+                text: "Launch LightNotes when the computer starts";
                 checked <=> root.autostart;
                 toggled => { root.set-autostart(self.checked); }
             }
@@ -281,11 +282,19 @@ component SettingsPage inherits Rectangle {
             wrap: word-wrap;
             color: Palette.foreground;
         }
+
+        Rectangle { height: 1rem; }
+
+        Text {
+            text: "Version " + root.app-version;
+            font-size: 0.85rem;
+            color: Palette.foreground.with-alpha(0.6);
+        }
     }
 }
 
 export component MainWindow inherits Window {
-    title: "Notes";
+    title: "LightNotes";
     icon: @image-url("../assets/icon.png");
     preferred-width: 920px;
     preferred-height: 620px;
@@ -300,6 +309,7 @@ export component MainWindow inherits Window {
     in property <int> editor-font-size: 15;
     in property <string> notes-dir;
     in-out property <string> settings-message;
+    in property <string> app-version;
     in-out property <bool> autostart;
     in-out property <bool> show-settings;
     in-out property <bool> confirm-delete;
@@ -433,6 +443,7 @@ export component MainWindow inherits Window {
                     size-px: root.editor-font-size;
                     notes-dir: root.notes-dir;
                     message: root.settings-message;
+                    app-version: root.app-version;
                     autostart <=> root.autostart;
                     set-font-size(n) => { root.set-font-size(n); }
                     set-notes-dir(d) => { root.set-notes-dir(d); }
