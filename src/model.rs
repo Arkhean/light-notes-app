@@ -308,13 +308,13 @@ pub fn apply_edit(
     }
 
     // Markdown-style shortcuts: "# " or "- " at the start of a normal line.
-    if lines[idx].kind == Kind::Normal {
-        if let Some(m) = parse_marker(new_text) {
-            let marker = new_text.len() - m.text.len();
-            let col = clamp_boundary(&m.text, cursor.saturating_sub(marker));
-            lines[idx] = m;
-            return Some(Focus { line: idx, col });
-        }
+    if lines[idx].kind == Kind::Normal
+        && let Some(m) = parse_marker(new_text)
+    {
+        let marker = new_text.len() - m.text.len();
+        let col = clamp_boundary(&m.text, cursor.saturating_sub(marker));
+        lines[idx] = m;
+        return Some(Focus { line: idx, col });
     }
 
     lines[idx].text = new_text.to_owned();

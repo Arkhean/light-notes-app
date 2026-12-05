@@ -51,8 +51,8 @@ Since each line is a separate text input, Undo works line by line.
   - The old folder is never modified or deleted.
 
 Settings are stored in `settings.conf`, always in the default folder
-(`%APPDATA%\notes-slint` on Windows, `~/.local/share/notes-slint` on Linux,
-`~/Library/Application Support/notes-slint` on macOS).
+(`%APPDATA%\light-notes` on Windows, `~/.local/share/light-notes` on Linux,
+`~/Library/Application Support/light-notes` on macOS).
 
 ## Notes File Format
 

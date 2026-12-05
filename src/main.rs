@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod autostart;
 mod model;
 
 use std::cell::RefCell;
@@ -43,7 +44,7 @@ fn base_dir() -> PathBuf {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
     };
     base.unwrap_or_else(|| PathBuf::from("."))
-        .join("notes-slint")
+        .join("light-notes")
 }
 
 fn settings_file() -> PathBuf {
@@ -168,7 +169,7 @@ impl App {
         let mut notes = std::fs::read(&path)
             .map(|d| model::decode(&d))
             .unwrap_or_default();
-        notes.sort_by(|a, b| b.modified.cmp(&a.modified));
+        notes.sort_by_key(|a| std::cmp::Reverse(a.modified));
         if notes.is_empty() {
             notes.push(Note::blank(now()));
         }
@@ -179,6 +180,7 @@ impl App {
         ui.set_lines(ModelRc::from(editor.clone()));
         ui.set_editor_font_size(settings.font_size as i32);
         ui.set_notes_dir(dir.display().to_string().into());
+        ui.set_autostart(autostart::is_enabled());
 
         let app = Rc::new_cyclic(|me| {
             RefCell::new(App {
@@ -358,6 +360,24 @@ impl App {
         self.save_settings();
     }
 
+    /// Registers/unregisters the app for launch at OS startup. The OS is the
+    /// source of truth, so nothing is stored in `settings.conf`. On failure the
+    /// switch is put back to its previous state and the error is displayed.
+    fn set_autostart(&mut self, enabled: bool) {
+        let result = autostart::set(enabled);
+        if let Some(ui) = self.ui.upgrade() {
+            match result {
+                Ok(()) => ui.set_settings_message("".into()),
+                Err(e) => {
+                    ui.set_autostart(!enabled);
+                    ui.set_settings_message(
+                        format!("Unable to change the startup setting: {e}").into(),
+                    );
+                }
+            }
+        }
+    }
+
     fn set_notes_dir(&mut self, input: &str) {
         let input = input.trim().trim_matches('"').trim();
         let dir = if input.is_empty() {
@@ -388,7 +408,7 @@ impl App {
         if new_path.exists() {
             let data = std::fs::read(&new_path).map_err(|e| format!("Unable to read file: {e}"))?;
             let mut notes = model::decode(&data);
-            notes.sort_by(|a, b| b.modified.cmp(&a.modified));
+            notes.sort_by_key(|a| std::cmp::Reverse(a.modified));
             msg = format!("Folder changed: {} note(s) loaded.", notes.len());
             if notes.is_empty() {
                 notes.push(Note::blank(now()));
@@ -484,6 +504,10 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let app = app.clone();
         ui.on_set_notes_dir(move |dir| app.borrow_mut().set_notes_dir(&dir));
+    }
+    {
+        let app = app.clone();
+        ui.on_set_autostart(move |enabled| app.borrow_mut().set_autostart(enabled));
     }
     {
         let app = app.clone();
