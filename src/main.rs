@@ -5,6 +5,7 @@ mod autostart;
 mod bridge;
 mod model;
 mod paths;
+mod window_state;
 
 use slint::ComponentHandle;
 
@@ -14,6 +15,7 @@ slint::include_modules!();
 
 fn main() -> Result<(), slint::PlatformError> {
     let ui = MainWindow::new()?;
+    window_state::install(&ui);
     let app = App::new(&ui);
 
     {
