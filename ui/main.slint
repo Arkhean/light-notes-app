@@ -1,0 +1,470 @@
+import { Button, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
+
+export enum LineKind { normal, title, bullet }
+export enum LineKey { enter, backspace, delete, up, down, indent, outdent }
+
+export struct NoteEntry {
+    title: string,
+    date: string,
+}
+
+export struct LineData {
+    kind: LineKind,
+    level: int,
+    text: string,
+}
+
+// Focus request sent from Rust (or by the up/down arrows):
+// line `line` takes focus with the cursor at byte `col`.
+// `seq` changes on each request so that lines re-evaluate it.
+export global FocusRequest {
+    in-out property <int> line: -1;
+    in-out property <int> col: 0;
+    in-out property <int> seq: 0;
+}
+
+component NoteItem inherits Rectangle {
+    in property <NoteEntry> entry;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 3.4rem;
+    background: root.selected ? Palette.accent-background
+        : area.has-hover ? Palette.control-background
+        : Palette.alternate-background;
+
+    VerticalLayout {
+        padding-left: 0.8rem;
+        padding-right: 0.8rem;
+        padding-top: 0.5rem;
+        padding-bottom: 0.5rem;
+        spacing: 0.15rem;
+
+        Text {
+            text: root.entry.title == "" ? "New note" : root.entry.title;
+            overflow: elide;
+            font-weight: 600;
+            color: root.selected ? Palette.accent-foreground : Palette.foreground;
+        }
+        Text {
+            text: root.entry.date;
+            overflow: elide;
+            font-size: 0.8rem;
+            color: root.selected ? Palette.accent-foreground : Palette.foreground.with-alpha(0.6);
+        }
+    }
+
+    area := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// A note line: title, normal text, or bullet (optionally nested).
+// All sizes are proportional to `base` (font size from settings).
+component LineRow inherits HorizontalLayout {
+    in property <int> idx;
+    in property <LineKind> kind;
+    in property <int> level;
+    in property <string> text;
+    in property <length> base;
+    callback edited(string, int);
+    callback key-action(LineKey, int) -> bool;
+
+    private property <int> request-seq: FocusRequest.seq;
+    private property <length> fs: root.kind == LineKind.title ? root.base * 1.5 : root.base;
+    private property <length> line-h: ti.font-metrics.ascent - ti.font-metrics.descent;
+
+    spacing: root.base * 0.3;
+    // Bullets are indented to the right, and more so the deeper they are nested.
+    padding-left: root.kind == LineKind.bullet ? root.base * (1.2 + root.level * 1.6) : 0px;
+    padding-top: root.kind == LineKind.title ? root.base * 0.5 : root.base * 0.15;
+    padding-bottom: root.base * 0.15;
+
+    function claim-focus() {
+        if (FocusRequest.line == root.idx) {
+            if (ti.text != root.text) {
+                ti.text = root.text;
+            }
+            ti.focus();
+            ti.set-selection-offsets(FocusRequest.col, FocusRequest.col);
+        }
+    }
+
+    function act(k: LineKey, cursor: int) -> EventResult {
+        if (root.key-action(k, cursor)) {
+            return EventResult.accept;
+        }
+        return EventResult.reject;
+    }
+
+    init => { root.claim-focus(); }
+    changed request-seq => { root.claim-focus(); }
+    // Text may be modified on the Rust side (merging lines, "#" shortcut...).
+    changed text => {
+        if (ti.text != root.text) {
+            ti.text = root.text;
+        }
+    }
+
+    Text {
+        visible: root.kind == LineKind.bullet;
+        width: root.kind == LineKind.bullet ? root.fs : 0px;
+        text: root.level == 0 ? "•" : (root.level == 1 ? "◦" : "–");
+        font-size: root.fs;
+        color: Palette.foreground;
+        vertical-alignment: top;
+    }
+
+    ti := TextInput {
+        horizontal-stretch: 1;
+        text: root.text;
+        font-size: root.fs;
+        font-weight: root.kind == LineKind.title ? 700 : 400;
+        color: Palette.foreground;
+        selection-background-color: #2b7de9;
+        selection-foreground-color: #ffffff;
+        single-line: false;
+        wrap: word-wrap;
+        min-height: root.fs * 1.4;
+
+        private property <length> cursor-y;
+
+        edited => {
+            root.edited(self.text, self.cursor-position-byte-offset);
+        }
+
+        cursor-position-changed(p) => {
+            self.cursor-y = p.y;
+            if (self.has-focus) {
+                self.ensure-visible(ScrollBehavior.instant);
+            }
+        }
+
+        key-pressed(event) => {
+            if (event.text == Key.Return) {
+                return root.act(LineKey.enter, self.cursor-position-byte-offset);
+            }
+            // Tab / Shift+Tab: bullet nesting (always consumed so it never
+            // inserts a tab character or leaves the input field).
+            if (event.text == Key.Tab && !event.modifiers.shift) {
+                return root.act(LineKey.indent, 0);
+            }
+            if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) {
+                return root.act(LineKey.outdent, 0);
+            }
+            if (self.has-selection || event.modifiers.control || event.modifiers.alt
+                || event.modifiers.meta || event.modifiers.shift) {
+                return EventResult.reject;
+            }
+            if (event.text == Key.Backspace && self.cursor-position-byte-offset == 0) {
+                return root.act(LineKey.backspace, 0);
+            }
+            if (event.text == Key.Delete) {
+                return root.act(LineKey.delete, self.cursor-position-byte-offset);
+            }
+            // Arrow keys: only leave the line from its first/last visual line
+            // (a single line may wrap across multiple screen lines).
+            if (event.text == Key.UpArrow && self.cursor-y < root.line-h / 2) {
+                return root.act(LineKey.up, self.cursor-position-byte-offset);
+            }
+            if (event.text == Key.DownArrow && self.cursor-y > self.height - root.line-h * 1.5) {
+                return root.act(LineKey.down, self.cursor-position-byte-offset);
+            }
+            return EventResult.reject;
+        }
+    }
+}
+
+component SettingsPage inherits Rectangle {
+    in property <int> size-px;
+    in property <string> notes-dir;
+    in property <string> message;
+    callback set-font-size(int);
+    callback set-notes-dir(string);
+
+    // Text currently typed into the "folder" input field.
+    in-out property <string> dir-input: root.notes-dir;
+    changed notes-dir => { root.dir-input = root.notes-dir; }
+
+    VerticalLayout {
+        padding: 1.5rem;
+        spacing: 0.8rem;
+        alignment: start;
+
+        Text {
+            text: "Note font size";
+            font-weight: 600;
+            color: Palette.foreground;
+        }
+        HorizontalLayout {
+            spacing: 0.6rem;
+            alignment: start;
+
+            Button {
+                text: "-";
+                clicked => { root.set-font-size(root.size-px - 1); }
+            }
+            Text {
+                text: "\{root.size-px} px";
+                min-width: 4rem;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                color: Palette.foreground;
+            }
+            Button {
+                text: "+";
+                clicked => { root.set-font-size(root.size-px + 1); }
+            }
+        }
+        Text {
+            text: "Preview: this is what your note text looks like.";
+            font-size: root.size-px * 1px;
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+
+        Rectangle { height: 1rem; }
+
+        Text {
+            text: "Notes folder";
+            font-weight: 600;
+            color: Palette.foreground;
+        }
+        LineEdit {
+            text <=> root.dir-input;
+            placeholder-text: "Default folder";
+            accepted => { root.set-notes-dir(root.dir-input); }
+        }
+        HorizontalLayout {
+            spacing: 0.6rem;
+            alignment: start;
+
+            Button {
+                text: "Apply";
+                primary: true;
+                clicked => { root.set-notes-dir(root.dir-input); }
+            }
+            Button {
+                text: "Default folder";
+                clicked => { root.set-notes-dir(""); }
+            }
+        }
+        Text {
+            text: "If the folder already contains notes, they will be loaded; otherwise your current notes will be copied there. The old folder is not modified.";
+            font-size: 0.85rem;
+            wrap: word-wrap;
+            color: Palette.foreground.with-alpha(0.6);
+        }
+        Text {
+            text: root.message;
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Notes";
+    icon: @image-url("../assets/icon.png");
+    preferred-width: 920px;
+    preferred-height: 620px;
+    min-width: 560px;
+    min-height: 360px;
+    background: Palette.background;
+
+    in property <[NoteEntry]> notes;
+    in property <int> current;
+    in property <[LineData]> lines;
+    in property <string> info;
+    in property <int> editor-font-size: 15;
+    in property <string> notes-dir;
+    in-out property <string> settings-message;
+    in-out property <bool> show-settings;
+    in-out property <bool> confirm-delete;
+
+    callback new-note();
+    callback select-note(int);
+    callback delete-note();
+    callback close-settings();
+    callback set-font-size(int);
+    callback set-notes-dir(string);
+    callback line-edited(int, string, int);
+    callback line-key(int, LineKey, int) -> bool;
+
+    HorizontalLayout {
+        // History sidebar
+        Rectangle {
+            width: 17rem;
+            background: Palette.alternate-background;
+
+            VerticalLayout {
+                HorizontalLayout {
+                    padding: 0.8rem;
+                    spacing: 0.5rem;
+
+                    Text {
+                        text: "Notes";
+                        font-size: 1.1rem;
+                        font-weight: 700;
+                        color: Palette.foreground;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        text: "+";
+                        clicked => {
+                            if (root.show-settings) {
+                                root.close-settings();
+                            }
+                            root.new-note();
+                        }
+                    }
+                }
+
+                ListView {
+                    vertical-stretch: 1;
+                    for item[i] in root.notes : NoteItem {
+                        entry: item;
+                        selected: i == root.current && !root.show-settings;
+                        clicked => {
+                            if (root.show-settings) {
+                                root.close-settings();
+                            }
+                            root.select-note(i);
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    padding: 0.8rem;
+
+                    Button {
+                        text: "Settings";
+                        horizontal-stretch: 1;
+                        clicked => {
+                            root.settings-message = "";
+                            root.show-settings = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            width: 1px;
+            background: Palette.border;
+        }
+
+        // Right pane: top bar + editor or settings
+        VerticalLayout {
+            horizontal-stretch: 1;
+
+            HorizontalLayout {
+                padding: 0.6rem;
+                spacing: 0.5rem;
+
+                Text {
+                    text: root.show-settings ? "Settings" : root.info;
+                    font-size: root.show-settings ? 1.1rem : 0.8rem;
+                    font-weight: root.show-settings ? 700 : 400;
+                    color: root.show-settings ? Palette.foreground : Palette.foreground.with-alpha(0.6);
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                if !root.show-settings : Button {
+                    text: "Delete";
+                    clicked => { root.confirm-delete = true; }
+                }
+                if root.show-settings : Button {
+                    text: "Back";
+                    clicked => { root.close-settings(); }
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+
+                if !root.show-settings : scroll := ScrollView {
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.width;
+
+                    VerticalLayout {
+                        width: scroll.width;
+                        padding: 1.5rem;
+                        alignment: start;
+
+                        for line[i] in root.lines : LineRow {
+                            idx: i;
+                            kind: line.kind;
+                            level: line.level;
+                            text: line.text;
+                            base: root.editor-font-size * 1px;
+                            edited(t, c) => { root.line-edited(i, t, c); }
+                            key-action(k, c) => { return root.line-key(i, k, c); }
+                        }
+                    }
+                }
+
+                if root.show-settings : SettingsPage {
+                    size-px: root.editor-font-size;
+                    notes-dir: root.notes-dir;
+                    message: root.settings-message;
+                    set-font-size(n) => { root.set-font-size(n); }
+                    set-notes-dir(d) => { root.set-notes-dir(d); }
+                }
+            }
+        }
+    }
+
+    // Delete confirmation dialog
+    if root.confirm-delete : Rectangle {
+        background: #00000099;
+
+        TouchArea { }
+
+        Rectangle {
+            width: 22rem;
+            height: 9rem;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Palette.background;
+            border-radius: 0.5rem;
+            border-width: 1px;
+            border-color: Palette.border;
+
+            VerticalLayout {
+                padding: 1.2rem;
+                spacing: 0.6rem;
+
+                Text {
+                    text: "Delete this note?";
+                    font-weight: 700;
+                    color: Palette.foreground;
+                }
+                Text {
+                    text: "This action is permanent.";
+                    color: Palette.foreground.with-alpha(0.7);
+                }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 0.6rem;
+                    alignment: end;
+
+                    Button {
+                        text: "Cancel";
+                        clicked => { root.confirm-delete = false; }
+                    }
+                    Button {
+                        text: "Delete";
+                        primary: true;
+                        clicked => {
+                            root.confirm-delete = false;
+                            root.delete-note();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
