@@ -1,4 +1,4 @@
-import { Button, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { Button, LineEdit, ListView, Palette, ScrollView, Switch } from "std-widgets.slint";
 
 export enum LineKind { normal, title, bullet }
 export enum LineKey { enter, backspace, delete, up, down, indent, outdent }
@@ -179,8 +179,11 @@ component SettingsPage inherits Rectangle {
     in property <int> size-px;
     in property <string> notes-dir;
     in property <string> message;
+    // Two-way bound so Rust can revert the switch if the OS call fails.
+    in-out property <bool> autostart;
     callback set-font-size(int);
     callback set-notes-dir(string);
+    callback set-autostart(bool);
 
     // Text currently typed into the "folder" input field.
     in-out property <string> dir-input: root.notes-dir;
@@ -255,6 +258,24 @@ component SettingsPage inherits Rectangle {
             wrap: word-wrap;
             color: Palette.foreground.with-alpha(0.6);
         }
+
+        Rectangle { height: 1rem; }
+
+        Text {
+            text: "Startup";
+            font-weight: 600;
+            color: Palette.foreground;
+        }
+        HorizontalLayout {
+            alignment: start;
+
+            Switch {
+                text: "Launch Notes when the computer starts";
+                checked <=> root.autostart;
+                toggled => { root.set-autostart(self.checked); }
+            }
+        }
+
         Text {
             text: root.message;
             wrap: word-wrap;
@@ -279,6 +300,7 @@ export component MainWindow inherits Window {
     in property <int> editor-font-size: 15;
     in property <string> notes-dir;
     in-out property <string> settings-message;
+    in-out property <bool> autostart;
     in-out property <bool> show-settings;
     in-out property <bool> confirm-delete;
 
@@ -288,6 +310,7 @@ export component MainWindow inherits Window {
     callback close-settings();
     callback set-font-size(int);
     callback set-notes-dir(string);
+    callback set-autostart(bool);
     callback line-edited(int, string, int);
     callback line-key(int, LineKey, int) -> bool;
 
@@ -410,8 +433,10 @@ export component MainWindow inherits Window {
                     size-px: root.editor-font-size;
                     notes-dir: root.notes-dir;
                     message: root.settings-message;
+                    autostart <=> root.autostart;
                     set-font-size(n) => { root.set-font-size(n); }
                     set-notes-dir(d) => { root.set-notes-dir(d); }
+                    set-autostart(v) => { root.set-autostart(v); }
                 }
             }
         }
