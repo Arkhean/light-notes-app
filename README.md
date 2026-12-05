@@ -60,3 +60,7 @@ Custom dependency-free text file: `NOTES1`, then for each note a header line
 `<created> <modified> <length in bytes>` followed by the text. In the text, `# ` marks a heading and `- ` a bullet point
 (preceded by two spaces per indentation level); a leading `\` escapes a normal line that would otherwise start
 with one of these markers.
+
+# License
+
+GPL-3.0 - see LICENSE.

@@ -11,7 +11,7 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use crate::bridge::{bump_focus, entry, info, sync, to_data};
 use crate::model::{self, Focus, Line, Note, Settings};
 use crate::paths::{base_dir, notes_file, settings_file};
-use crate::{autostart, LineData, LineKey, MainWindow, NoteEntry};
+use crate::{LineData, LineKey, MainWindow, NoteEntry, autostart};
 
 fn now() -> i64 {
     Local::now().timestamp()
