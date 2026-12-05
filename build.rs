@@ -11,8 +11,8 @@ fn main() {
     {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico");
-        res.set("FileDescription", "Notes");
-        res.set("ProductName", "Notes");
+        res.set("FileDescription", "LightNotes");
+        res.set("ProductName", "LightNotes");
         res.compile().expect("failed to add Windows icon");
     }
 

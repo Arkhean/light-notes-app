@@ -62,6 +62,8 @@ impl App {
         ui.set_editor_font_size(settings.font_size as i32);
         ui.set_notes_dir(dir.display().to_string().into());
         ui.set_autostart(autostart::is_enabled());
+        // Taken from `version` in Cargo.toml at compile time.
+        ui.set_app_version(env!("CARGO_PKG_VERSION").into());
 
         let app = Rc::new_cyclic(|me| {
             RefCell::new(App {
