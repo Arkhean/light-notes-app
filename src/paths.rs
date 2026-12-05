@@ -23,6 +23,10 @@ pub fn settings_file() -> PathBuf {
     base_dir().join("settings.conf")
 }
 
+pub fn window_file() -> PathBuf {
+    base_dir().join("window.conf")
+}
+
 pub fn notes_file(dir: &Path) -> PathBuf {
     dir.join("notes.dat")
 }
