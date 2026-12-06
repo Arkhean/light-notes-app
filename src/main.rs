@@ -1,9 +1,10 @@
-#![cfg_attr(windows, windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod app;
 mod autostart;
 mod bridge;
 mod model;
+mod notebook;
 mod paths;
 mod window_state;
 

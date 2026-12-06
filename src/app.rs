@@ -8,8 +8,9 @@ use std::time::Duration;
 use chrono::Local;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
-use crate::bridge::{bump_focus, entry, from_kind, info, sync, to_data, to_kind};
-use crate::model::{self, Focus, Line, Note, Settings};
+use crate::bridge::{bump_focus, entry, from_kind, info, sync_lines, sync_notes, to_data, to_kind};
+use crate::model::{self, Focus, Line, Settings};
+use crate::notebook::{Notebook, read_notes, write_notes};
 use crate::paths::{base_dir, notes_file, settings_file};
 use crate::{LineData, LineKey, LineKind, MainWindow, NoteEntry, autostart};
 
@@ -23,9 +24,7 @@ pub(crate) struct App {
     settings: Settings,
     /// Notes file (in the folder chosen in settings).
     path: PathBuf,
-    /// Sorted from most recently modified to oldest.
-    notes: Vec<Note>,
-    current: usize,
+    notebook: Notebook,
     /// Content currently being edited (current note).
     lines: Vec<Line>,
     history: Rc<VecModel<NoteEntry>>,
@@ -47,15 +46,9 @@ impl App {
             .unwrap_or_else(base_dir);
         let path = notes_file(&dir);
 
-        let mut notes = std::fs::read(&path)
-            .map(|d| model::decode(&d))
-            .unwrap_or_default();
-        notes.sort_by_key(|a| std::cmp::Reverse(a.modified));
-        if notes.is_empty() {
-            notes.push(Note::blank(now()));
-        }
+        let notebook = Notebook::new(read_notes(&path).unwrap_or_default(), now());
 
-        let history = Rc::new(VecModel::from(notes.iter().map(entry).collect::<Vec<_>>()));
+        let history = Rc::new(VecModel::<NoteEntry>::default());
         let editor = Rc::new(VecModel::<LineData>::default());
         ui.set_notes(ModelRc::from(history.clone()));
         ui.set_lines(ModelRc::from(editor.clone()));
@@ -71,8 +64,7 @@ impl App {
                 ui: ui.as_weak(),
                 settings,
                 path,
-                notes,
-                current: 0,
+                notebook,
                 lines: Vec::new(),
                 history,
                 editor,
@@ -87,21 +79,26 @@ impl App {
 
     /// Displays the current note in the editor, cursor at the end.
     fn load_current(&mut self) {
-        self.lines = self.notes[self.current].lines();
+        self.lines = self.notebook.current_note().lines();
         self.editor
             .set_vec(self.lines.iter().map(to_data).collect::<Vec<_>>());
-        if let Some(ui) = self.ui.upgrade() {
-            ui.set_current(self.current as i32);
-        }
-        self.refresh_info();
+        self.refresh_history();
         let last = self.lines.len() - 1;
         let col = self.lines[last].text.len();
         self.request_focus(Focus { line: last, col });
     }
 
-    fn refresh_info(&self) {
+    /// Updates the whole history list, the selected row and the info line.
+    fn refresh_history(&self) {
+        sync_notes(&self.history, self.notebook.notes());
+        self.refresh_selection();
+    }
+
+    /// Updates the selected row and the info line of the open note.
+    fn refresh_selection(&self) {
         if let Some(ui) = self.ui.upgrade() {
-            ui.set_info(info(&self.notes[self.current]).into());
+            ui.set_current(self.notebook.current() as i32);
+            ui.set_info(info(self.notebook.current_note()).into());
         }
     }
 
@@ -120,44 +117,19 @@ impl App {
     // --- Notes -------------------------------------------------------------
 
     pub(crate) fn new_note(&mut self) {
-        // If the current note is already empty, stay on it (no clutter of empty notes).
-        if !self.notes[self.current].is_blank() {
-            let n = Note::blank(now());
-            self.history.insert(0, entry(&n));
-            self.notes.insert(0, n);
-            self.current = 0;
-        }
+        self.notebook.new_note(now());
         self.load_current();
     }
 
-    pub(crate) fn select(&mut self, mut target: usize) {
-        if target == self.current || target >= self.notes.len() {
-            return;
+    pub(crate) fn select(&mut self, target: usize) {
+        if self.notebook.select(target) {
+            self.load_current();
         }
-        // Discard the current note if the user hasn't written anything in it.
-        if self.notes[self.current].is_blank() {
-            self.notes.remove(self.current);
-            self.history.remove(self.current);
-            if target > self.current {
-                target -= 1;
-            }
-        }
-        self.current = target;
-        self.load_current();
     }
 
     /// Deletes the open note and opens its neighbor (or an empty note if none remain).
     pub(crate) fn delete_note(&mut self) {
-        self.notes.remove(self.current);
-        self.history.remove(self.current);
-        if self.notes.is_empty() {
-            let n = Note::blank(now());
-            self.history.push(entry(&n));
-            self.notes.push(n);
-            self.current = 0;
-        } else if self.current >= self.notes.len() {
-            self.current = self.notes.len() - 1;
-        }
+        self.notebook.delete_current(now());
         self.dirty = true;
         self.save(); // a deletion is saved immediately
         self.load_current();
@@ -218,7 +190,7 @@ impl App {
     }
 
     fn after_change(&mut self, focus: Option<Focus>) {
-        sync(&self.editor, &self.lines);
+        sync_lines(&self.editor, &self.lines);
         self.touch();
         if let Some(f) = focus {
             self.request_focus(f);
@@ -227,24 +199,16 @@ impl App {
 
     /// Saves content into the note, updates its timestamp, and moves it to the top of the history.
     fn touch(&mut self) {
-        let note = &mut self.notes[self.current];
-        note.text = model::lines_to_text(&self.lines);
-        note.modified = now();
-        self.dirty = true;
-
-        if self.current == 0 {
-            self.history.set_row_data(0, entry(&self.notes[0]));
+        let text = model::lines_to_text(&self.lines);
+        if self.notebook.set_text(text, now()) {
+            self.refresh_history();
         } else {
-            let n = self.notes.remove(self.current);
-            self.history.remove(self.current);
-            self.notes.insert(0, n);
-            self.history.insert(0, entry(&self.notes[0]));
-            self.current = 0;
-            if let Some(ui) = self.ui.upgrade() {
-                ui.set_current(0);
-            }
+            // Common case while typing: only the first row changes.
+            self.history
+                .set_row_data(0, entry(self.notebook.current_note()));
+            self.refresh_selection();
         }
-        self.refresh_info();
+        self.dirty = true;
         self.schedule_save();
     }
 
@@ -291,9 +255,7 @@ impl App {
         } else {
             PathBuf::from(input)
         };
-        let msg = match self.switch_dir(&dir) {
-            Ok(m) | Err(m) => m,
-        };
+        let (Ok(msg) | Err(msg)) = self.switch_dir(&dir);
         if let Some(ui) = self.ui.upgrade() {
             ui.set_settings_message(msg.into());
         }
@@ -310,31 +272,19 @@ impl App {
 
         self.save(); // the old folder receives the latest state before leaving it
 
-        let msg;
-        if new_path.exists() {
-            let data = std::fs::read(&new_path).map_err(|e| format!("Unable to read file: {e}"))?;
-            let mut notes = model::decode(&data);
-            notes.sort_by_key(|a| std::cmp::Reverse(a.modified));
-            msg = format!("Folder changed: {} note(s) loaded.", notes.len());
-            if notes.is_empty() {
-                notes.push(Note::blank(now()));
-            }
-            self.notes = notes;
-            self.current = 0;
-            self.path = new_path;
-            self.history
-                .set_vec(self.notes.iter().map(entry).collect::<Vec<_>>());
+        let msg = if new_path.exists() {
+            let notes = read_notes(&new_path).map_err(|e| format!("Unable to read file: {e}"))?;
+            let msg = format!("Folder changed: {} note(s) loaded.", notes.len());
+            self.notebook = Notebook::new(notes, now());
             self.load_current();
+            msg
         } else {
-            let old = std::mem::replace(&mut self.path, new_path);
-            self.dirty = true;
-            self.save();
-            if self.dirty {
-                self.path = old;
-                return Err("Unable to write to this folder.".into());
-            }
-            msg = "Folder changed: your notes were copied there.".into();
-        }
+            write_notes(&new_path, self.notebook.saved())
+                .map_err(|_| "Unable to write to this folder.".to_string())?;
+            "Folder changed: your notes were copied there.".to_string()
+        };
+        self.path = new_path;
+        self.dirty = false;
 
         self.settings.notes_dir = (dir != base_dir()).then(|| dir.display().to_string());
         self.save_settings();
@@ -368,16 +318,7 @@ impl App {
     }
 
     pub(crate) fn save(&mut self) {
-        if !self.dirty {
-            return;
-        }
-        // Empty notes are not saved.
-        let data = model::encode(self.notes.iter().filter(|n| !n.is_blank()));
-        if let Some(dir) = self.path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let tmp = self.path.with_extension("tmp");
-        if std::fs::write(&tmp, data).is_ok() && std::fs::rename(&tmp, &self.path).is_ok() {
+        if self.dirty && write_notes(&self.path, self.notebook.saved()).is_ok() {
             self.dirty = false;
         }
     }

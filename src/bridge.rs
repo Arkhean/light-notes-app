@@ -53,15 +53,14 @@ pub fn to_data(l: &Line) -> LineData {
     }
 }
 
-/// Updates the editor model by touching only the lines that change (common
-/// prefix and suffix preserved): unchanged lines keep their focus, selection,
-/// and scroll position.
-pub fn sync(vm: &VecModel<LineData>, new: &[Line]) {
-    let same = |i: usize, l: &Line| {
-        vm.row_data(i).is_some_and(|d| {
-            d.kind == to_kind(l.kind) && d.level == l.level as i32 && d.text.as_str() == l.text
-        })
-    };
+/// Updates `vm` so that it shows `new` (converted with `convert`), touching
+/// only the rows that change (common prefix and suffix preserved): unchanged
+/// rows keep their focus, selection and scroll position.
+pub fn sync_model<T, S>(vm: &VecModel<T>, new: &[S], convert: impl Fn(&S) -> T)
+where
+    T: Clone + PartialEq + 'static,
+{
+    let same = |i: usize, item: &S| vm.row_data(i).is_some_and(|row| row == convert(item));
     let old_len = vm.row_count();
 
     let mut p = 0;
@@ -77,14 +76,24 @@ pub fn sync(vm: &VecModel<LineData>, new: &[Line]) {
     let new_mid = new.len() - p - s;
     let common = old_mid.min(new_mid);
     for i in 0..common {
-        vm.set_row_data(p + i, to_data(&new[p + i]));
+        vm.set_row_data(p + i, convert(&new[p + i]));
     }
     for _ in common..old_mid {
         vm.remove(p + common);
     }
     for i in common..new_mid {
-        vm.insert(p + i, to_data(&new[p + i]));
+        vm.insert(p + i, convert(&new[p + i]));
     }
+}
+
+/// Shows `lines` in the editor.
+pub fn sync_lines(vm: &VecModel<LineData>, lines: &[Line]) {
+    sync_model(vm, lines, to_data);
+}
+
+/// Shows `notes` in the history list.
+pub fn sync_notes(vm: &VecModel<NoteEntry>, notes: &[Note]) {
+    sync_model(vm, notes, entry);
 }
 
 /// Sends a focus request to the UI (see `FocusRequest` in main.slint).
@@ -96,5 +105,107 @@ pub fn bump_focus(ui: &slint::Weak<MainWindow>, f: Option<Focus>) {
             g.set_col(f.col as i32);
         }
         g.set_seq(g.get_seq().wrapping_add(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows<T: Clone + 'static>(vm: &VecModel<T>) -> Vec<T> {
+        (0..vm.row_count()).filter_map(|i| vm.row_data(i)).collect()
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn sync_model_reaches_the_target_from_any_starting_point() {
+        let cases: &[(&[&str], &[&str])] = &[
+            (&[], &[]),
+            (&[], &["a", "b"]),
+            (&["a", "b"], &[]),
+            (&["a", "b"], &["a", "b"]),
+            (&["a", "b"], &["a", "b", "c"]),
+            (&["b", "c"], &["a", "b", "c"]),
+            (&["a", "b", "c"], &["a", "c"]),
+            (&["a", "c"], &["a", "b", "c"]),
+            (&["a", "b", "c"], &["a", "x", "c"]),
+            (&["a", "b", "c"], &["x", "y"]),
+            (&["a", "b"], &["x", "y", "z"]),
+            (&["a", "a", "a"], &["a"]),
+            (&["a"], &["a", "a", "a"]),
+            (&["a", "b", "c"], &["c", "a", "b"]),
+        ];
+        for (old, new) in cases {
+            let vm = VecModel::from(strings(old));
+            let target = strings(new);
+            sync_model(&vm, &target, |s| s.clone());
+            assert_eq!(rows(&vm), target, "{old:?} -> {new:?}");
+        }
+    }
+
+    #[test]
+    fn sync_lines_matches_a_full_rebuild() {
+        let old = [Line::normal("a"), Line::new(Kind::Bullet, "b", 1)];
+        let new = [
+            Line::new(Kind::Title, "t", 0),
+            Line::new(Kind::Bullet, "b", 1),
+            Line::normal("c"),
+        ];
+        let vm = VecModel::from(old.iter().map(to_data).collect::<Vec<_>>());
+        sync_lines(&vm, &new);
+        assert!(rows(&vm) == new.iter().map(to_data).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn sync_notes_shows_one_row_per_note() {
+        let note = |text: &str, modified| Note {
+            created: modified,
+            modified,
+            text: text.into(),
+        };
+        let vm = VecModel::<NoteEntry>::default();
+        sync_notes(
+            &vm,
+            &[note("# One", 1_700_000_000), note("two", 1_700_000_100)],
+        );
+        let titles: Vec<_> = rows(&vm).iter().map(|e| e.title.to_string()).collect();
+        assert_eq!(titles, ["One", "two"]);
+
+        sync_notes(&vm, &[note("two", 1_700_000_100)]);
+        assert_eq!(vm.row_count(), 1);
+    }
+
+    #[test]
+    fn kinds_round_trip_between_model_and_ui() {
+        for kind in [Kind::Normal, Kind::Title, Kind::Bullet] {
+            assert_eq!(from_kind(to_kind(kind)), kind);
+        }
+    }
+
+    #[test]
+    fn to_data_copies_every_field() {
+        let data = to_data(&Line::new(Kind::Bullet, "é", 3));
+        assert!(data.kind == LineKind::Bullet);
+        assert_eq!(data.level, 3);
+        assert_eq!(data.text.as_str(), "é");
+    }
+
+    #[test]
+    fn entry_and_info_format_dates() {
+        let n = Note {
+            created: 1_700_000_000,
+            modified: 1_700_000_000,
+            text: "# Hello".into(),
+        };
+        let e = entry(&n);
+        assert_eq!(e.title.as_str(), "Hello");
+        assert_eq!(e.date.chars().count(), "dd/mm/yyyy hh:mm".len());
+
+        let text = info(&n);
+        assert!(text.starts_with("Created on "));
+        assert!(text.contains(" · modified on "));
     }
 }

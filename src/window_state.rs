@@ -6,9 +6,10 @@
 use slint::{CloseRequestResponse, ComponentHandle, LogicalSize, PhysicalPosition, Window};
 
 use crate::MainWindow;
+use crate::model::key_values;
 use crate::paths::window_file;
 
-#[derive(Default)]
+#[derive(Default, Debug, PartialEq)]
 struct State {
     /// Logical size: independent of the screen's scaling factor.
     size: Option<(f32, f32)>,
@@ -17,19 +18,11 @@ struct State {
     maximized: bool,
 }
 
-fn load() -> State {
+fn parse(text: &str) -> State {
     let mut state = State::default();
-    let Ok(text) = std::fs::read_to_string(window_file()) else {
-        return state;
-    };
-
     let (mut w, mut h, mut x, mut y) = (None, None, None, None);
-    for line in text.lines() {
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let value = value.trim();
-        match key.trim() {
+    for (key, value) in key_values(text) {
+        match key {
             "width" => w = value.parse::<f32>().ok(),
             "height" => h = value.parse::<f32>().ok(),
             "x" => x = value.parse::<i32>().ok(),
@@ -45,7 +38,7 @@ fn load() -> State {
     state
 }
 
-fn save(state: &State) {
+fn format(state: &State) -> String {
     let mut out = String::new();
     if let Some((w, h)) = state.size {
         out += &format!("width={w}\nheight={h}\n");
@@ -54,12 +47,21 @@ fn save(state: &State) {
         out += &format!("x={x}\ny={y}\n");
     }
     out += &format!("maximized={}\n", state.maximized);
+    out
+}
 
+fn load() -> State {
+    std::fs::read_to_string(window_file())
+        .map(|text| parse(&text))
+        .unwrap_or_default()
+}
+
+fn save(state: &State) {
     let path = window_file();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(path, out);
+    let _ = std::fs::write(path, format(state));
 }
 
 fn restore(window: &Window) {
@@ -104,4 +106,47 @@ pub fn install(ui: &MainWindow) {
         }
         CloseRequestResponse::HideWindow
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_or_unreadable_text_gives_the_default_state() {
+        assert_eq!(parse(""), State::default());
+        assert_eq!(parse("garbage\nwidth=abc\n"), State::default());
+    }
+
+    #[test]
+    fn state_round_trip() {
+        let state = State {
+            size: Some((1024.5, 768.0)),
+            pos: Some((-1920, 40)), // a monitor to the left of the main one
+            maximized: true,
+        };
+        assert_eq!(parse(&format(&state)), state);
+        assert_eq!(parse(&format(&State::default())), State::default());
+    }
+
+    #[test]
+    fn size_needs_both_values_and_a_sensible_minimum() {
+        assert_eq!(parse("width=800\n").size, None);
+        assert_eq!(parse("width=800\nheight=50\n").size, None);
+        assert_eq!(parse("width=800\nheight=600\n").size, Some((800.0, 600.0)));
+    }
+
+    #[test]
+    fn position_needs_both_values_and_ignores_minimized_windows() {
+        assert_eq!(parse("x=10\n").pos, None);
+        assert_eq!(parse("x=-32000\ny=-32000\n").pos, None);
+        assert_eq!(parse("x=0\ny=0\n").pos, Some((0, 0)));
+    }
+
+    #[test]
+    fn only_true_means_maximized() {
+        assert!(parse("maximized=true\n").maximized);
+        assert!(!parse("maximized=false\n").maximized);
+        assert!(!parse("maximized=yes\n").maximized);
+    }
 }
