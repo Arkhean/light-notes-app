@@ -10,7 +10,7 @@ fn fmt_date(ts: i64) -> String {
     Local
         .timestamp_opt(ts, 0)
         .single()
-        .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+        .map(|d| d.format("%d/%m/%Y %H:%M").to_string())
         .unwrap_or_default()
 }
 
@@ -29,11 +29,19 @@ pub fn info(n: &Note) -> String {
     )
 }
 
-fn to_kind(k: Kind) -> LineKind {
+pub fn to_kind(k: Kind) -> LineKind {
     match k {
         Kind::Normal => LineKind::Normal,
         Kind::Title => LineKind::Title,
         Kind::Bullet => LineKind::Bullet,
+    }
+}
+
+pub fn from_kind(k: LineKind) -> Kind {
+    match k {
+        LineKind::Normal => Kind::Normal,
+        LineKind::Title => Kind::Title,
+        LineKind::Bullet => Kind::Bullet,
     }
 }
 

@@ -23,6 +23,14 @@ export global FocusRequest {
     in-out property <int> seq: 0;
 }
 
+// Line (and cursor byte offset) last edited or focused. Clicking a toolbar
+// button takes the focus away from the text field, so the buttons read it
+// from here to know which line they apply to.
+global CurrentLine {
+    in-out property <int> line: -1;
+    in-out property <int> col: 0;
+}
+
 component NoteItem inherits Rectangle {
     in property <NoteEntry> entry;
     in property <bool> selected;
@@ -87,6 +95,8 @@ component LineRow inherits HorizontalLayout {
             }
             ti.focus();
             ti.set-selection-offsets(FocusRequest.col, FocusRequest.col);
+            CurrentLine.line = root.idx;
+            CurrentLine.col = FocusRequest.col;
         }
     }
 
@@ -133,9 +143,18 @@ component LineRow inherits HorizontalLayout {
             root.edited(self.text, self.cursor-position-byte-offset);
         }
 
+        changed has-focus => {
+            if (self.has-focus) {
+                CurrentLine.line = root.idx;
+                CurrentLine.col = self.cursor-position-byte-offset;
+            }
+        }
+
         cursor-position-changed(p) => {
             self.cursor-y = p.y;
             if (self.has-focus) {
+                CurrentLine.line = root.idx;
+                CurrentLine.col = self.cursor-position-byte-offset;
                 self.ensure-visible(ScrollBehavior.instant);
             }
         }
@@ -271,7 +290,7 @@ component SettingsPage inherits Rectangle {
             alignment: start;
 
             Switch {
-                text: "Launch LightNotes when the computer starts";
+                text: "Launch Notes when the computer starts";
                 checked <=> root.autostart;
                 toggled => { root.set-autostart(self.checked); }
             }
@@ -294,7 +313,7 @@ component SettingsPage inherits Rectangle {
 }
 
 export component MainWindow inherits Window {
-    title: "LightNotes";
+    title: "Notes";
     icon: @image-url("../assets/icon.png");
     preferred-width: 920px;
     preferred-height: 620px;
@@ -321,6 +340,7 @@ export component MainWindow inherits Window {
     callback set-font-size(int);
     callback set-notes-dir(string);
     callback set-autostart(bool);
+    callback set-line-kind(int, LineKind, int);
     callback line-edited(int, string, int);
     callback line-key(int, LineKey, int) -> bool;
 
@@ -404,6 +424,16 @@ export component MainWindow inherits Window {
                     overflow: elide;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
+                }
+                if !root.show-settings : Button {
+                    text: "Title";
+                    primary: CurrentLine.line >= 0 && root.lines[CurrentLine.line].kind == LineKind.title;
+                    clicked => { root.set-line-kind(CurrentLine.line, LineKind.title, CurrentLine.col); }
+                }
+                if !root.show-settings : Button {
+                    text: "Bullet";
+                    primary: CurrentLine.line >= 0 && root.lines[CurrentLine.line].kind == LineKind.bullet;
+                    clicked => { root.set-line-kind(CurrentLine.line, LineKind.bullet, CurrentLine.col); }
                 }
                 if !root.show-settings : Button {
                     text: "Delete";

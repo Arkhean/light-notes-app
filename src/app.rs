@@ -8,10 +8,10 @@ use std::time::Duration;
 use chrono::Local;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
-use crate::bridge::{bump_focus, entry, info, sync, to_data};
+use crate::bridge::{bump_focus, entry, from_kind, info, sync, to_data, to_kind};
 use crate::model::{self, Focus, Line, Note, Settings};
 use crate::paths::{base_dir, notes_file, settings_file};
-use crate::{LineData, LineKey, MainWindow, NoteEntry, autostart};
+use crate::{LineData, LineKey, LineKind, MainWindow, NoteEntry, autostart};
 
 fn now() -> i64 {
     Local::now().timestamp()
@@ -192,6 +192,29 @@ impl App {
             self.after_change(Some(f));
         }
         true
+    }
+
+    /// Title / Bullet toolbar buttons: sets the kind of line `idx`, or turns it
+    /// back into a normal line if it already has that kind. `col` is where the
+    /// cursor goes back, since clicking a button takes the focus off the editor.
+    pub(crate) fn set_line_kind(&mut self, idx: i32, kind: LineKind, col: i32) {
+        let (Ok(idx), Ok(col)) = (usize::try_from(idx), usize::try_from(col)) else {
+            return;
+        };
+        let Some(line) = self.lines.get_mut(idx) else {
+            return;
+        };
+        let target = if to_kind(line.kind) == kind {
+            LineKind::Normal
+        } else {
+            kind
+        };
+        line.kind = from_kind(target);
+        if target != LineKind::Bullet {
+            line.level = 0;
+        }
+        let col = col.min(line.text.len());
+        self.after_change(Some(Focus { line: idx, col }));
     }
 
     fn after_change(&mut self, focus: Option<Focus>) {

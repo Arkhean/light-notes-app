@@ -48,6 +48,10 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let app = app.clone();
+        ui.on_set_line_kind(move |idx, kind, col| app.borrow_mut().set_line_kind(idx, kind, col));
+    }
+    {
+        let app = app.clone();
         ui.on_line_edited(move |i, text, cursor| {
             app.borrow_mut()
                 .line_edited(i.max(0) as usize, &text, cursor.max(0) as usize)
