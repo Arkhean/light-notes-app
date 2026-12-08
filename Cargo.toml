@@ -27,3 +27,12 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[package.metadata.deb]
+name = "light-notes"
+section = "utils"
+priority = "optional"
+depends = "$auto"
+assets = [
+    ["target/release/light-notes", "usr/bin/", "755"],
+]
