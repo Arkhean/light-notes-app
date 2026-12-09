@@ -211,6 +211,32 @@ pub fn lines_to_text(lines: &[Line]) -> String {
     out
 }
 
+/// Markdown export (copy button): same markers as `lines_to_text`, but
+/// without `\` escaping. A blank line is added after a list followed by
+/// normal text, otherwise Markdown would merge that text into the last item.
+pub fn lines_to_markdown(lines: &[Line]) -> String {
+    let mut out = String::new();
+    for (i, l) in lines.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+            let after_list = lines[i - 1].kind == Kind::Bullet;
+            if after_list && l.kind == Kind::Normal && !l.text.is_empty() {
+                out.push('\n');
+            }
+        }
+        match l.kind {
+            Kind::Title => out.push_str("# "),
+            Kind::Bullet => {
+                out.push_str(&"  ".repeat(l.level.min(MAX_LEVEL)));
+                out.push_str("- ");
+            }
+            Kind::Normal => {}
+        }
+        out.push_str(&l.text);
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // File format (zero dependencies):
 //   "NOTES1\n" followed, for each note, by:
@@ -463,6 +489,24 @@ mod tests {
         assert_eq!(text, "# Title\n\\- not a bullet\n- one\n");
         let back = text_to_lines(&text);
         assert_eq!(back, lines);
+    }
+
+    #[test]
+    fn markdown_export_has_no_escaping() {
+        let lines = vec![
+            l(Kind::Title, "Title"),
+            l(Kind::Normal, "- not escaped"),
+            b(0, "one"),
+            b(1, "nested"),
+            l(Kind::Normal, "after the list"),
+            b(0, "two"),
+            l(Kind::Normal, ""),
+            l(Kind::Normal, "end"),
+        ];
+        assert_eq!(
+            lines_to_markdown(&lines),
+            "# Title\n- not escaped\n- one\n  - nested\n\nafter the list\n- two\n\nend"
+        );
     }
 
     #[test]

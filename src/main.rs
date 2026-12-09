@@ -66,6 +66,11 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    {
+        let app = app.clone();
+        ui.on_note_text(move || app.borrow().note_text().into());
+    }
+
     ui.run()?;
     app.borrow_mut().save();
     Ok(())

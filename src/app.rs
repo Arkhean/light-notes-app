@@ -135,6 +135,11 @@ impl App {
         self.load_current();
     }
 
+    /// Open note as Markdown ("# " titles, "- " bullets, no escaping).
+    pub(crate) fn note_text(&self) -> String {
+        model::lines_to_markdown(&self.lines)
+    }
+
     // --- Editing -----------------------------------------------------------
 
     pub(crate) fn line_edited(&mut self, idx: usize, text: &str, cursor: usize) {
