@@ -5,7 +5,7 @@
 [Setup]
 AppName=LightNotes
 AppVersion={#AppVersion}
-AppPublisher=Votre Nom
+AppPublisher=Arkhean
 DefaultDirName={autopf}\LightNotes
 DefaultGroupName=LightNotes
 OutputDir=Output
