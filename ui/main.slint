@@ -69,7 +69,7 @@ component NoteItem inherits Rectangle {
 
 // A note line: title, normal text, or bullet (optionally nested).
 // All sizes are proportional to `base` (font size from settings).
-component LineRow inherits HorizontalLayout {
+component LineRow inherits Rectangle {
     in property <int> idx;
     in property <LineKind> kind;
     in property <int> level;
@@ -82,11 +82,17 @@ component LineRow inherits HorizontalLayout {
     private property <length> fs: root.kind == LineKind.title ? root.base * 1.5 : root.base;
     private property <length> line-h: ti.font-metrics.ascent - ti.font-metrics.descent;
 
-    spacing: root.base * 0.3;
     // Bullets are indented to the right, and more so the deeper they are nested.
-    padding-left: root.kind == LineKind.bullet ? root.base * (1.2 + root.level * 1.6) : 0px;
-    padding-top: root.kind == LineKind.title ? root.base * 0.5 : root.base * 0.15;
-    padding-bottom: root.base * 0.15;
+    private property <length> indent: root.kind == LineKind.bullet ? root.base * (1.2 + root.level * 1.6) : 0px;
+    // Space taken by the bullet glyph (and the gap after it).
+    private property <length> gutter: root.kind == LineKind.bullet ? root.fs + root.base * 0.3 : 0px;
+    private property <length> pad-top: root.kind == LineKind.title ? root.base * 0.5 : root.base * 0.15;
+    private property <length> pad-bottom: root.base * 0.15;
+
+    // Explicit geometry instead of a HorizontalLayout: the input gets the width
+    // left in the row (so long lines wrap instead of overflowing) and the row
+    // height follows the wrapped text height.
+    height: ti.height + root.pad-top + root.pad-bottom;
 
     function claim-focus() {
         if (FocusRequest.line == root.idx) {
@@ -118,6 +124,8 @@ component LineRow inherits HorizontalLayout {
 
     Text {
         visible: root.kind == LineKind.bullet;
+        x: root.indent;
+        y: root.pad-top;
         width: root.kind == LineKind.bullet ? root.fs : 0px;
         text: root.level == 0 ? "•" : (root.level == 1 ? "◦" : "–");
         font-size: root.fs;
@@ -126,7 +134,10 @@ component LineRow inherits HorizontalLayout {
     }
 
     ti := TextInput {
-        horizontal-stretch: 1;
+        x: root.indent + root.gutter;
+        y: root.pad-top;
+        width: max(0px, root.width - self.x);
+        height: max(self.preferred-height, root.fs * 1.4);
         text: root.text;
         font-size: root.fs;
         font-weight: root.kind == LineKind.title ? 700 : 400;
@@ -135,7 +146,6 @@ component LineRow inherits HorizontalLayout {
         selection-foreground-color: #ffffff;
         single-line: false;
         wrap: word-wrap;
-        min-height: root.fs * 1.4;
 
         private property <length> cursor-y;
 
