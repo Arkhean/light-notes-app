@@ -1,4 +1,4 @@
-import { Button, LineEdit, ListView, Palette, ScrollView, Switch } from "std-widgets.slint";
+import { Button, ComboBox, LineEdit, ListView, Palette, ScrollView, Switch } from "std-widgets.slint";
 
 export enum LineKind { normal, title, bullet }
 export enum LineKey { enter, backspace, delete, up, down, indent, outdent }
@@ -327,7 +327,7 @@ export component MainWindow inherits Window {
     icon: @image-url("../assets/icon.png");
     preferred-width: 920px;
     preferred-height: 620px;
-    min-width: 560px;
+    min-width: 700px;
     min-height: 360px;
     background: Palette.background;
 
@@ -342,10 +342,26 @@ export component MainWindow inherits Window {
     in-out property <bool> autostart;
     in-out property <bool> show-settings;
     in-out property <bool> confirm-delete;
+    // Folders. Index 0 of both pickers is "All notes" / "No folder"; folder `i`
+    // is at index `i + 1`.
+    in property <[string]> filter-names;
+    in property <[string]> move-names;
+    in-out property <int> filter-index;
+    in-out property <int> note-folder-index;
+    // Folder name dialog: 0 closed, 1 new folder, 2 rename.
+    in-out property <int> folder-dialog;
+    in-out property <string> folder-input;
+    in-out property <string> folder-error;
+    in-out property <bool> confirm-delete-folder;
 
     callback new-note();
     callback select-note(int);
     callback delete-note();
+    callback select-filter(int);
+    callback move-note(int);
+    // (1 = new, 2 = rename), name -> `true` if accepted
+    callback submit-folder(int, string) -> bool;
+    callback delete-folder();
     callback close-settings();
     callback set-font-size(int);
     callback set-notes-dir(string);
@@ -394,6 +410,19 @@ export component MainWindow inherits Window {
                         horizontal-stretch: 1;
                     }
                     Button {
+                        icon: @image-url("../assets/icons/folder-plus.svg");
+                        colorize-icon: true;
+                        accessible-label: "New folder";
+                        clicked => {
+                            if (root.show-settings) {
+                                root.close-settings();
+                            }
+                            root.folder-input = "";
+                            root.folder-error = "";
+                            root.folder-dialog = 1;
+                        }
+                    }
+                    Button {
                         icon: @image-url("../assets/icons/plus.svg");
                         colorize-icon: true;
                         accessible-label: "New note";
@@ -403,6 +432,44 @@ export component MainWindow inherits Window {
                             }
                             root.new-note();
                         }
+                    }
+                }
+
+                // Folder being browsed, with rename / delete for a real folder.
+                HorizontalLayout {
+                    padding-left: 0.5rem;
+                    padding-right: 0.5rem;
+                    padding-bottom: 0.5rem;
+                    spacing: 0.3rem;
+
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        // The theme asks for 160px: too wide next to two buttons.
+                        min-width: 5rem;
+                        model: root.filter-names;
+                        current-index <=> root.filter-index;
+                        selected => {
+                            if (root.show-settings) {
+                                root.close-settings();
+                            }
+                            root.select-filter(self.current-index);
+                        }
+                    }
+                    if root.filter-index > 0 : Button {
+                        icon: @image-url("../assets/icons/edit.svg");
+                        colorize-icon: true;
+                        accessible-label: "Rename folder";
+                        clicked => {
+                            root.folder-input = root.filter-names[root.filter-index];
+                            root.folder-error = "";
+                            root.folder-dialog = 2;
+                        }
+                    }
+                    if root.filter-index > 0 : Button {
+                        icon: @image-url("../assets/icons/trash.svg");
+                        colorize-icon: true;
+                        accessible-label: "Delete folder";
+                        clicked => { root.confirm-delete-folder = true; }
                     }
                 }
 
@@ -458,6 +525,19 @@ export component MainWindow inherits Window {
                     overflow: elide;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
+                }
+                if !root.show-settings : Image {
+                    source: @image-url("../assets/icons/folder.svg");
+                    colorize: Palette.foreground.with-alpha(0.6);
+                    width: 1.1rem;
+                    height: 1.1rem;
+                    image-fit: contain;
+                }
+                if !root.show-settings : ComboBox {
+                    model: root.move-names;
+                    current-index <=> root.note-folder-index;
+                    accessible-description: "Folder of this note";
+                    selected => { root.move-note(self.current-index); }
                 }
                 if !root.show-settings : Button {
                     icon: @image-url("../assets/icons/title.svg");
@@ -580,6 +660,119 @@ export component MainWindow inherits Window {
                         clicked => {
                             root.confirm-delete = false;
                             root.delete-note();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.folder-dialog != 0 : Rectangle {
+        background: #00000099;
+
+        TouchArea { }
+
+        Rectangle {
+            width: 22rem;
+            height: 12.5rem;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Palette.background;
+            border-radius: 0.5rem;
+            border-width: 1px;
+            border-color: Palette.border;
+
+            init => { name-input.focus(); }
+
+            VerticalLayout {
+                padding: 1.2rem;
+                spacing: 0.6rem;
+
+                Text {
+                    text: root.folder-dialog == 1 ? "New folder" : "Rename folder";
+                    font-weight: 700;
+                    color: Palette.foreground;
+                }
+                name-input := LineEdit {
+                    text <=> root.folder-input;
+                    placeholder-text: "Folder name";
+                    accepted => {
+                        if (root.submit-folder(root.folder-dialog, root.folder-input)) {
+                            root.folder-dialog = 0;
+                        }
+                    }
+                }
+                Text {
+                    text: root.folder-error;
+                    color: #d13438;
+                }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 0.6rem;
+                    alignment: end;
+
+                    Button {
+                        text: "Cancel";
+                        clicked => { root.folder-dialog = 0; }
+                    }
+                    Button {
+                        text: root.folder-dialog == 1 ? "Create" : "Rename";
+                        primary: true;
+                        clicked => {
+                            if (root.submit-folder(root.folder-dialog, root.folder-input)) {
+                                root.folder-dialog = 0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.confirm-delete-folder : Rectangle {
+        background: #00000099;
+
+        TouchArea { }
+
+        Rectangle {
+            width: 22rem;
+            height: 10.5rem;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Palette.background;
+            border-radius: 0.5rem;
+            border-width: 1px;
+            border-color: Palette.border;
+
+            VerticalLayout {
+                padding: 1.2rem;
+                spacing: 0.6rem;
+
+                Text {
+                    text: "Delete this folder?";
+                    font-weight: 700;
+                    color: Palette.foreground;
+                }
+                Text {
+                    text: "Its notes are kept, they just won't be in a folder anymore.";
+                    wrap: word-wrap;
+                    color: Palette.foreground.with-alpha(0.7);
+                }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 0.6rem;
+                    alignment: end;
+
+                    Button {
+                        text: "Cancel";
+                        clicked => { root.confirm-delete-folder = false; }
+                    }
+                    Button {
+                        text: "Delete";
+                        primary: true;
+                        clicked => {
+                            root.confirm-delete-folder = false;
+                            root.delete-folder();
                         }
                     }
                 }

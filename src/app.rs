@@ -6,11 +6,11 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use chrono::Local;
-use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use crate::bridge::{bump_focus, entry, from_kind, info, sync_lines, sync_notes, to_data, to_kind};
-use crate::model::{self, Focus, Line, Settings};
-use crate::notebook::{Notebook, read_notes, write_notes};
+use crate::model::{self, Focus, Line, Note, Settings};
+use crate::notebook::{Filter, FolderError, Notebook, read_notes, write_notes};
 use crate::paths::{base_dir, notes_file, settings_file};
 use crate::{LineData, LineKey, LineKind, MainWindow, NoteEntry, autostart};
 
@@ -82,23 +82,63 @@ impl App {
         self.lines = self.notebook.current_note().lines();
         self.editor
             .set_vec(self.lines.iter().map(to_data).collect::<Vec<_>>());
+        self.refresh_folders();
         self.refresh_history();
         let last = self.lines.len() - 1;
         let col = self.lines[last].text.len();
         self.request_focus(Focus { line: last, col });
     }
 
+    /// Row of the history list for `n`. Notes show their folder when the
+    /// list mixes several of them ("All notes").
+    fn entry_for(&self, n: &Note) -> NoteEntry {
+        let folder = match self.notebook.filter() {
+            Filter::All => n.folder.and_then(|id| self.notebook.folder_name(id)),
+            Filter::Folder(_) => None,
+        };
+        entry(n, folder)
+    }
+
     /// Updates the whole history list, the selected row and the info line.
     fn refresh_history(&self) {
-        sync_notes(&self.history, self.notebook.notes());
+        let visible = self.notebook.visible_notes();
+        sync_notes(&self.history, &visible, |n| self.entry_for(n));
         self.refresh_selection();
     }
 
-    /// Updates the selected row and the info line of the open note.
+    /// Updates the selected row, the folder pickers and the info line of the
+    /// open note.
     fn refresh_selection(&self) {
         if let Some(ui) = self.ui.upgrade() {
-            ui.set_current(self.notebook.current() as i32);
+            // Index 0 of both pickers is "All notes" / "No folder".
+            let index = |id: Option<u32>| {
+                id.and_then(|id| self.notebook.folder_position(id))
+                    .map_or(0, |p| p as i32 + 1)
+            };
+            let filter = match self.notebook.filter() {
+                Filter::All => None,
+                Filter::Folder(id) => Some(id),
+            };
+            ui.set_current(self.notebook.visible_position() as i32);
+            ui.set_filter_index(index(filter));
+            ui.set_note_folder_index(index(self.notebook.current_note().folder));
             ui.set_info(info(self.notebook.current_note()).into());
+        }
+    }
+
+    /// Updates the lists of folder names of the two pickers (browse / move).
+    fn refresh_folders(&self) {
+        if let Some(ui) = self.ui.upgrade() {
+            let names = |first: &str| {
+                let all: Vec<SharedString> = std::iter::once(first)
+                    .chain(self.notebook.folders().iter().map(|f| f.name.as_str()))
+                    .map(SharedString::from)
+                    .collect();
+                ModelRc::new(VecModel::from(all))
+            };
+            // The model is replaced (not edited) so the pickers refresh their text.
+            ui.set_filter_names(names("All notes"));
+            ui.set_move_names(names("No folder"));
         }
     }
 
@@ -121,9 +161,84 @@ impl App {
         self.load_current();
     }
 
+    /// Opens the note at row `target` of the history list.
     pub(crate) fn select(&mut self, target: usize) {
-        if self.notebook.select(target) {
+        if self.notebook.select_visible(target) {
             self.load_current();
+        }
+    }
+
+    // --- Folders -----------------------------------------------------------
+
+    /// Writes the notes file right away (folder operations are rare).
+    fn save_now(&mut self) {
+        self.dirty = true;
+        self.save();
+    }
+
+    /// Browse "All notes" (index 0) or the folder at `index - 1`.
+    pub(crate) fn select_filter(&mut self, index: i32) {
+        let filter = match usize::try_from(index) {
+            Ok(i) if i > 0 => match self.notebook.folders().get(i - 1) {
+                Some(f) => Filter::Folder(f.id),
+                None => return,
+            },
+            _ => Filter::All,
+        };
+        if self.notebook.set_filter(filter, now()) {
+            self.load_current();
+        }
+    }
+
+    /// Creates a folder (`mode` 1) or renames the browsed one (`mode` 2).
+    /// Returns `true` when done, otherwise the error is displayed.
+    pub(crate) fn submit_folder(&mut self, mode: i32, name: &str) -> bool {
+        let result = match (mode, self.notebook.filter()) {
+            (2, Filter::Folder(id)) => self.notebook.rename_folder(id, name),
+            (2, Filter::All) => Err(FolderError::Unknown),
+            _ => self.notebook.add_folder(name).map(|id| {
+                // Open the new folder, ready to receive a note.
+                self.notebook.set_filter(Filter::Folder(id), now());
+            }),
+        };
+        let message = match result {
+            Ok(()) => "",
+            Err(FolderError::Empty) => "Please enter a name.",
+            Err(FolderError::Duplicate) => "A folder with this name already exists.",
+            Err(FolderError::Unknown) => "This folder no longer exists.",
+        };
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_folder_error(message.into());
+        }
+        if result.is_ok() {
+            self.save_now();
+            self.load_current();
+        }
+        result.is_ok()
+    }
+
+    /// Deletes the browsed folder; its notes are kept, no longer filed.
+    pub(crate) fn delete_folder(&mut self) {
+        if let Filter::Folder(id) = self.notebook.filter()
+            && self.notebook.delete_folder(id)
+        {
+            self.save_now();
+            self.load_current();
+        }
+    }
+
+    /// Files the open note in the folder at `index - 1` (0: no folder).
+    pub(crate) fn move_note(&mut self, index: i32) {
+        let folder = match usize::try_from(index) {
+            Ok(i) if i > 0 => match self.notebook.folders().get(i - 1) {
+                Some(f) => Some(f.id),
+                None => return,
+            },
+            _ => None,
+        };
+        if self.notebook.move_current(folder) {
+            self.save_now();
+            self.refresh_history(); // the list may follow the note to another folder
         }
     }
 
@@ -210,7 +325,7 @@ impl App {
         } else {
             // Common case while typing: only the first row changes.
             self.history
-                .set_row_data(0, entry(self.notebook.current_note()));
+                .set_row_data(0, self.entry_for(self.notebook.current_note()));
             self.refresh_selection();
         }
         self.dirty = true;
@@ -278,13 +393,13 @@ impl App {
         self.save(); // the old folder receives the latest state before leaving it
 
         let msg = if new_path.exists() {
-            let notes = read_notes(&new_path).map_err(|e| format!("Unable to read file: {e}"))?;
-            let msg = format!("Folder changed: {} note(s) loaded.", notes.len());
-            self.notebook = Notebook::new(notes, now());
+            let store = read_notes(&new_path).map_err(|e| format!("Unable to read file: {e}"))?;
+            let msg = format!("Folder changed: {} note(s) loaded.", store.notes.len());
+            self.notebook = Notebook::new(store, now());
             self.load_current();
             msg
         } else {
-            write_notes(&new_path, self.notebook.saved())
+            write_notes(&new_path, self.notebook.folders(), self.notebook.saved())
                 .map_err(|_| "Unable to write to this folder.".to_string())?;
             "Folder changed: your notes were copied there.".to_string()
         };
@@ -323,7 +438,9 @@ impl App {
     }
 
     pub(crate) fn save(&mut self) {
-        if self.dirty && write_notes(&self.path, self.notebook.saved()).is_ok() {
+        if self.dirty
+            && write_notes(&self.path, self.notebook.folders(), self.notebook.saved()).is_ok()
+        {
             self.dirty = false;
         }
     }

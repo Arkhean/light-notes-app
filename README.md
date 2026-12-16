@@ -16,6 +16,14 @@ cargo test               # editing logic tests
 - A note left empty is discarded when you leave it and is never saved.
 - Automatic saving 0.8 s after the last edit and on exit.
 
+## Folders
+
+- **New folder button** (next to **+**): asks for a name, then opens the new folder. Names are unique (case-insensitive).
+- **Folder selector** (under the title of the history): "All notes" or one folder. In "All notes", each note shows its folder after its date.
+- **+ button** inside a folder creates the note in that folder.
+- **Folder selector in the top bar of the editor**: files the open note in a folder, or takes it out ("No folder"). If the note leaves the folder being browsed, the list follows it.
+- **Pencil / trash buttons** (shown next to the selector when a folder is selected): rename the folder, or delete it. Deleting a folder never deletes its notes: they just are no longer filed.
+
 ## Line Types
 
 Each line is a heading, normal text, or a bullet point. You change the type by typing at the beginning of the line:
@@ -60,6 +68,11 @@ Custom dependency-free text file: `NOTES1`, then for each note a header line
 `<created> <modified> <length in bytes>` followed by the text. In the text, `# ` marks a heading and `- ` a bullet point
 (preceded by two spaces per indentation level); a leading `\` escapes a normal line that would otherwise start
 with one of these markers.
+
+As soon as there is a folder, the file starts with `NOTES2` instead: folder records `F <id> <length in bytes>` followed by
+the name come first, and each note header gets a fourth field, the id of its folder (`0` for none). Without any folder
+the file stays `NOTES1`, so versions that predate folders can still read it. Older versions cannot read `NOTES2`:
+back up the file before going back to one.
 
 # License
 

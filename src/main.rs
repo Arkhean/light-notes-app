@@ -33,6 +33,22 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let app = app.clone();
+        ui.on_select_filter(move |i| app.borrow_mut().select_filter(i));
+    }
+    {
+        let app = app.clone();
+        ui.on_move_note(move |i| app.borrow_mut().move_note(i));
+    }
+    {
+        let app = app.clone();
+        ui.on_submit_folder(move |mode, name| app.borrow_mut().submit_folder(mode, &name));
+    }
+    {
+        let app = app.clone();
+        ui.on_delete_folder(move || app.borrow_mut().delete_folder());
+    }
+    {
+        let app = app.clone();
         ui.on_close_settings(move || app.borrow_mut().close_settings());
     }
     {

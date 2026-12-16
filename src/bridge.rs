@@ -14,10 +14,16 @@ fn fmt_date(ts: i64) -> String {
         .unwrap_or_default()
 }
 
-pub fn entry(n: &Note) -> NoteEntry {
+/// Row of the history list. `folder` is shown after the date when the list
+/// mixes notes of several folders.
+pub fn entry(n: &Note, folder: Option<&str>) -> NoteEntry {
+    let date = match folder {
+        Some(name) => format!("{} · {}", fmt_date(n.modified), name),
+        None => fmt_date(n.modified),
+    };
     NoteEntry {
         title: n.title().into(),
-        date: fmt_date(n.modified).into(),
+        date: date.into(),
     }
 }
 
@@ -91,9 +97,13 @@ pub fn sync_lines(vm: &VecModel<LineData>, lines: &[Line]) {
     sync_model(vm, lines, to_data);
 }
 
-/// Shows `notes` in the history list.
-pub fn sync_notes(vm: &VecModel<NoteEntry>, notes: &[Note]) {
-    sync_model(vm, notes, entry);
+/// Shows `notes` in the history list, each row built by `to_entry`.
+pub fn sync_notes(
+    vm: &VecModel<NoteEntry>,
+    notes: &[&Note],
+    to_entry: impl Fn(&Note) -> NoteEntry,
+) {
+    sync_model(vm, notes, |n| to_entry(n));
 }
 
 /// Sends a focus request to the UI (see `FocusRequest` in main.slint).
@@ -165,16 +175,15 @@ mod tests {
             created: modified,
             modified,
             text: text.into(),
+            folder: None,
         };
         let vm = VecModel::<NoteEntry>::default();
-        sync_notes(
-            &vm,
-            &[note("# One", 1_700_000_000), note("two", 1_700_000_100)],
-        );
+        let (one, two) = (note("# One", 1_700_000_000), note("two", 1_700_000_100));
+        sync_notes(&vm, &[&one, &two], |n| entry(n, None));
         let titles: Vec<_> = rows(&vm).iter().map(|e| e.title.to_string()).collect();
         assert_eq!(titles, ["One", "two"]);
 
-        sync_notes(&vm, &[note("two", 1_700_000_100)]);
+        sync_notes(&vm, &[&two], |n| entry(n, None));
         assert_eq!(vm.row_count(), 1);
     }
 
@@ -199,10 +208,14 @@ mod tests {
             created: 1_700_000_000,
             modified: 1_700_000_000,
             text: "# Hello".into(),
+            folder: None,
         };
-        let e = entry(&n);
+        let e = entry(&n, None);
         assert_eq!(e.title.as_str(), "Hello");
         assert_eq!(e.date.chars().count(), "dd/mm/yyyy hh:mm".len());
+
+        let e = entry(&n, Some("Work"));
+        assert!(e.date.ends_with(" · Work"));
 
         let text = info(&n);
         assert!(text.starts_with("Created on "));

@@ -50,14 +50,36 @@ pub struct Note {
     /// One line of text per note line: `# ` = title, `- ` = bullet
     /// (preceded by two spaces per nesting level), otherwise normal text.
     pub text: String,
+    /// Id of the folder the note is filed in (`None`: not in any folder).
+    pub folder: Option<u32>,
+}
+
+/// A folder notes can be filed in. Ids start at 1 and never change, so a
+/// folder can be renamed without touching its notes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folder {
+    pub id: u32,
+    pub name: String,
+}
+
+/// Everything stored in the notes file.
+#[derive(Clone, Debug, Default)]
+pub struct Store {
+    pub folders: Vec<Folder>,
+    pub notes: Vec<Note>,
 }
 
 impl Note {
     pub fn blank(now: i64) -> Self {
+        Note::blank_in(now, None)
+    }
+
+    pub fn blank_in(now: i64, folder: Option<u32>) -> Self {
         Note {
             created: now,
             modified: now,
             text: String::new(),
+            folder,
         }
     }
 
@@ -241,15 +263,40 @@ pub fn lines_to_markdown(lines: &[Line]) -> String {
 // File format (zero dependencies):
 //   "NOTES1\n" followed, for each note, by:
 //   "<created> <modified> <byte length>\n<text>\n"
+//
+// "NOTES2" adds folders. It is only written when there is at least one folder
+// or a filed note (otherwise the file stays NOTES1, readable by older versions):
+//   "NOTES2\n", then folder records "F <id> <byte length>\n<name>\n", then
+//   note records "<created> <modified> <byte length> <folder id or 0>\n<text>\n".
 // ---------------------------------------------------------------------------
 
-pub fn encode<'a>(notes: impl IntoIterator<Item = &'a Note>) -> Vec<u8> {
+pub fn encode<'a>(folders: &[Folder], notes: impl IntoIterator<Item = &'a Note>) -> Vec<u8> {
+    let notes: Vec<&Note> = notes.into_iter().collect();
+    let with_folders = !folders.is_empty() || notes.iter().any(|n| n.folder.is_some());
     let mut out = Vec::new();
-    out.extend_from_slice(b"NOTES1\n");
+    out.extend_from_slice(if with_folders {
+        b"NOTES2\n"
+    } else {
+        b"NOTES1\n"
+    });
+    for f in folders {
+        out.extend_from_slice(format!("F {} {}\n", f.id, f.name.len()).as_bytes());
+        out.extend_from_slice(f.name.as_bytes());
+        out.push(b'\n');
+    }
     for n in notes {
-        out.extend_from_slice(
-            format!("{} {} {}\n", n.created, n.modified, n.text.len()).as_bytes(),
-        );
+        let header = if with_folders {
+            format!(
+                "{} {} {} {}\n",
+                n.created,
+                n.modified,
+                n.text.len(),
+                n.folder.unwrap_or(0)
+            )
+        } else {
+            format!("{} {} {}\n", n.created, n.modified, n.text.len())
+        };
+        out.extend_from_slice(header.as_bytes());
         out.extend_from_slice(n.text.as_bytes());
         out.push(b'\n');
     }
@@ -257,10 +304,18 @@ pub fn encode<'a>(notes: impl IntoIterator<Item = &'a Note>) -> Vec<u8> {
 }
 
 /// Lenient: stops at the first unreadable record and keeps the rest.
-pub fn decode(data: &[u8]) -> Vec<Note> {
-    let mut notes = Vec::new();
-    let Some(mut rest) = data.strip_prefix(b"NOTES1\n") else {
-        return notes;
+pub fn decode(data: &[u8]) -> Store {
+    enum Record {
+        Folder(u32),
+        Note(i64, i64, u32),
+    }
+
+    let mut store = Store::default();
+    let Some(mut rest) = data
+        .strip_prefix(b"NOTES2\n")
+        .or_else(|| data.strip_prefix(b"NOTES1\n"))
+    else {
+        return store;
     };
     while !rest.is_empty() {
         let Some(nl) = rest.iter().position(|&b| b == b'\n') else {
@@ -269,14 +324,27 @@ pub fn decode(data: &[u8]) -> Vec<Note> {
         let Ok(header) = std::str::from_utf8(&rest[..nl]) else {
             break;
         };
-        let mut it = header.split_whitespace();
-        let (Some(c), Some(m), Some(l)) = (it.next(), it.next(), it.next()) else {
-            break;
-        };
-        let (Ok(created), Ok(modified), Ok(len)) =
-            (c.parse::<i64>(), m.parse::<i64>(), l.parse::<usize>())
-        else {
-            break;
+        let fields: Vec<&str> = header.split_whitespace().collect();
+        let (record, len) = match fields.as_slice() {
+            ["F", id, len] => {
+                let (Ok(id), Ok(len)) = (id.parse::<u32>(), len.parse::<usize>()) else {
+                    break;
+                };
+                (Record::Folder(id), len)
+            }
+            [c, m, l] | [c, m, l, _] => {
+                let folder = fields.get(3).map_or(Ok(0), |f| f.parse::<u32>());
+                let (Ok(created), Ok(modified), Ok(len), Ok(folder)) = (
+                    c.parse::<i64>(),
+                    m.parse::<i64>(),
+                    l.parse::<usize>(),
+                    folder,
+                ) else {
+                    break;
+                };
+                (Record::Note(created, modified, folder), len)
+            }
+            _ => break,
         };
         let body = &rest[nl + 1..];
         if body.len() < len {
@@ -285,17 +353,24 @@ pub fn decode(data: &[u8]) -> Vec<Note> {
         let Ok(text) = std::str::from_utf8(&body[..len]) else {
             break;
         };
-        notes.push(Note {
-            created,
-            modified,
-            text: text.to_owned(),
-        });
+        match record {
+            Record::Folder(id) => store.folders.push(Folder {
+                id,
+                name: text.to_owned(),
+            }),
+            Record::Note(created, modified, folder) => store.notes.push(Note {
+                created,
+                modified,
+                text: text.to_owned(),
+                folder: (folder != 0).then_some(folder),
+            }),
+        }
         rest = &body[len..];
         if let Some(r) = rest.strip_prefix(b"\n") {
             rest = r;
         }
     }
-    notes
+    store
 }
 
 // ---------------------------------------------------------------------------
@@ -525,14 +600,16 @@ mod tests {
                 created: 1,
                 modified: 2,
                 text: "é\nline 2".into(),
+                folder: None,
             },
             Note {
                 created: 3,
                 modified: 4,
                 text: String::new(),
+                folder: None,
             },
         ];
-        let back = decode(&encode(&notes));
+        let back = decode(&encode(&[], &notes)).notes;
         assert_eq!(back.len(), 2);
         assert_eq!(back[0].text, "é\nline 2");
         assert_eq!((back[0].created, back[0].modified), (1, 2));
@@ -629,6 +706,7 @@ mod tests {
             created,
             modified: created,
             text: text.into(),
+            folder: None,
         }
     }
 
@@ -768,45 +846,46 @@ mod tests {
 
     #[test]
     fn encode_layout() {
-        assert_eq!(encode(&Vec::<Note>::new()), b"NOTES1\n".to_vec());
+        assert_eq!(encode(&[], &Vec::<Note>::new()), b"NOTES1\n".to_vec());
         let note = Note {
             created: 1,
             modified: 2,
             text: "ab".into(),
+            folder: None,
         };
-        assert_eq!(encode(&[note]), b"NOTES1\n1 2 2\nab\n".to_vec());
+        assert_eq!(encode(&[], &[note]), b"NOTES1\n1 2 2\nab\n".to_vec());
     }
 
     #[test]
     fn decode_rejects_unknown_data() {
-        assert!(decode(b"").is_empty());
-        assert!(decode(b"garbage").is_empty());
-        assert!(decode(b"NOTES1\n").is_empty());
+        assert!(decode(b"").notes.is_empty());
+        assert!(decode(b"garbage").notes.is_empty());
+        assert!(decode(b"NOTES1\n").notes.is_empty());
     }
 
     #[test]
     fn decode_stops_at_the_first_damaged_record() {
-        assert!(decode(b"NOTES1\nx y z\nabc\n").is_empty());
-        assert!(decode(b"NOTES1\n1 2\n").is_empty());
-        assert!(decode(b"NOTES1\n1 2 2\n\xff\xfe\n").is_empty());
+        assert!(decode(b"NOTES1\nx y z\nabc\n").notes.is_empty());
+        assert!(decode(b"NOTES1\n1 2\n").notes.is_empty());
+        assert!(decode(b"NOTES1\n1 2 2\n\xff\xfe\n").notes.is_empty());
 
         // Truncated body: the first note is kept.
-        let data = encode(&[rec(1, "first"), rec(2, "second")]);
-        let notes = decode(&data[..data.len() - 3]);
+        let data = encode(&[], &[rec(1, "first"), rec(2, "second")]);
+        let notes = decode(&data[..data.len() - 3]).notes;
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].text, "first");
 
         // Garbage after a valid record.
-        let mut data = encode(&[rec(1, "first")]);
+        let mut data = encode(&[], &[rec(1, "first")]);
         data.extend_from_slice(b"junk");
-        assert_eq!(decode(&data).len(), 1);
+        assert_eq!(decode(&data).notes.len(), 1);
     }
 
     #[test]
     fn decode_tolerates_a_missing_final_newline() {
-        let mut data = encode(&[rec(1, "first"), rec(2, "second")]);
+        let mut data = encode(&[], &[rec(1, "first"), rec(2, "second")]);
         data.pop();
-        let notes = decode(&data);
+        let notes = decode(&data).notes;
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[1].text, "second");
     }
@@ -814,10 +893,67 @@ mod tests {
     #[test]
     fn text_that_looks_like_a_record_header_round_trips() {
         let notes = vec![rec(-5, "1 2 3\nx"), rec(7, "after")];
-        let back = decode(&encode(&notes));
+        let back = decode(&encode(&[], &notes)).notes;
         assert_eq!(back.len(), 2);
         assert_eq!((back[0].created, back[0].text.as_str()), (-5, "1 2 3\nx"));
         assert_eq!(back[1].text, "after");
+    }
+
+    #[test]
+    fn files_without_folders_stay_in_the_old_format() {
+        let data = encode(&[], &[rec(1, "a")]);
+        assert!(data.starts_with(b"NOTES1\n"));
+    }
+
+    #[test]
+    fn folders_round_trip_and_filed_notes_keep_their_folder() {
+        let folders = vec![
+            Folder {
+                id: 1,
+                name: "Work".into(),
+            },
+            Folder {
+                id: 7,
+                name: "Perso é\n2".into(),
+            },
+        ];
+        let mut filed = rec(2, "in work");
+        filed.folder = Some(7);
+        let data = encode(&folders, &[rec(1, "loose"), filed]);
+        assert!(data.starts_with(b"NOTES2\n"));
+
+        let back = decode(&data);
+        assert_eq!(back.folders, folders);
+        assert_eq!(back.notes.len(), 2);
+        assert_eq!(back.notes[0].folder, None);
+        assert_eq!(back.notes[1].folder, Some(7));
+        assert_eq!(back.notes[1].text, "in work");
+    }
+
+    #[test]
+    fn empty_folders_are_kept() {
+        let folders = vec![Folder {
+            id: 3,
+            name: "Empty".into(),
+        }];
+        let back = decode(&encode(&folders, &[]));
+        assert_eq!(back.folders, folders);
+        assert!(back.notes.is_empty());
+    }
+
+    #[test]
+    fn old_files_load_without_folders() {
+        let store = decode(b"NOTES1\n1 2 2\nab\n");
+        assert!(store.folders.is_empty());
+        assert_eq!(store.notes.len(), 1);
+        assert_eq!(store.notes[0].folder, None);
+    }
+
+    #[test]
+    fn damaged_folder_records_stop_the_decoding() {
+        assert!(decode(b"NOTES2\nF x 3\nabc\n").folders.is_empty());
+        assert!(decode(b"NOTES2\nF 1 9\nabc\n").folders.is_empty());
+        assert!(decode(b"NOTES2\n1 2 2 x\nab\n").notes.is_empty());
     }
 
     // --- Editing -----------------------------------------------------------
